@@ -85,7 +85,7 @@ def extrair_dados_gemini(file_bytes, mime_type, key):
     """
 
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         contents=[
             types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
             prompt
