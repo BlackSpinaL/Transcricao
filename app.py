@@ -46,15 +46,29 @@ def extrair_dados_gemini(file_bytes, mime_type, key):
     client = genai.Client(api_key=key)
     
     prompt = f"""
-    Você é um especialista em registros escolares de Minas Gerais (Colégio Tiradentes da PMMG).
-    Analise este histórico escolar (pode conter escrita manuscrita antiga ou impressa) e extraia todos os dados disponíveis em formato JSON estrito.
+    Você é um especialista em paleografia e registros escolares antigos de Minas Gerais (Colégio Tiradentes da PMMG - Lavras/MG).
+    Analise com extremo rigor este histórico escolar manuscrito e extraia os dados em JSON estrito.
 
-    Padronize os nomes das disciplinas para baterem EXATAMENTE com as listas abaixo quando houver equivalência:
+    ATENÇÃO À GEOMETRIA DO FORMULÁRIO ANTIGO:
+    1. O documento é dividido em blocos horizontais por SÉRIE (de cima para baixo):
+       - Frente: 1ª Série (1997), 2ª Série (1998), 3ª Série (1999) do Ensino Médio.
+       - Verso: 1ª Série, 2ª Série (1990), 3ª Série (1991), 4ª Série (1992), 5ª Série (1993), 6ª Série (1994), 7ª Série (1995), 8ª Série (1996) do Ensino Fundamental.
+    2. Dentro de cada bloco de série, as disciplinas ficam nas COLUNAS (escritas na vertical) e os valores descem em 3 LINHAS:
+       - Linha 1: Aproveitamento / Nota (atenção: números como 78, 79, 75 têm o '7' cortado no meio — não confunda '7' com '1'!).
+       - Linha 2: C.H. Curricular (Carga Horária).
+       - Linha 3: Faltas / Horas.
+    3. Na "Parte Diversificada" (lado direito de cada bloco), leia com atenção os nomes escritos à mão na vertical para associar cada coluna à matéria certa:
+       - No Ensino Médio: Redação, Sociologia, Literatura, Inglês.
+       - No Ensino Fundamental (5ª a 8ª): Inglês, Redação, Ed. Social, Desenho.
+    4. Nas 1ª a 4ª séries (anos 1990 a 1992), se houver apenas carga horária global (ex: 1304:00, 653:30, 600:00) e notas específicas apenas em algumas colunas, NÃO invente nem desloque valores para Português/Matemática se a coluna estiver vazia.
+    5. Não duplique L.E.M. Inglês na Base Nacional Comum e na Parte Diversificada: coloque apenas onde ela aparece na ficha.
+
+    Padronize os nomes das disciplinas para baterem EXATAMENTE com estas listas:
     - Ensino Médio: {DISCIPLINAS_EM}
     - Fundamental 1ª a 4ª série: {DISCIPLINAS_EF_1_4}
     - Fundamental 5ª a 8ª série: {DISCIPLINAS_EF_5_8}
 
-    Retorne APENAS um JSON válido com esta estrutura exata (use "" para campos não encontrados):
+    Retorne APENAS um JSON válido com esta estrutura exata (use "" para campos vazios):
     {{
       "aluno": {{
         "nome": "", "naturalidade": "", "estado_nat": "", "sexo": "",
@@ -89,14 +103,14 @@ def extrair_dados_gemini(file_bytes, mime_type, key):
     """
 
     response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
+        model="gemini-3-flash-preview",
         contents=[
             types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
             prompt
         ],
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
-            temperature=0.1
+            temperature=0.0
         )
     )
     return json.loads(response.text)
