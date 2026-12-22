@@ -260,19 +260,36 @@ if arquivos:
                     """
                     conteudos.append(prompt_instrucao)
 
-                    response = client.models.generate_content(
-                        model="gemini-3.5-flash-lite",
-                        contents=conteudos,
-                        config=types.GenerateContentConfig(
-                            response_mime_type="application/json",
-                            temperature=0.0
-                        )
-                    )
+                    modelos_para_tentar = [
+                        "gemini-3.5-flash-lite",
+                        "gemini-2.5-flash",
+                        "gemini-2.5-pro",
+                        "gemini-2.0-flash"
+                    ]
+                    response = None
+                    ultimo_erro = None
+                    for nome_modelo in modelos_para_tentar:
+                        try:
+                            response = client.models.generate_content(
+                                model=nome_modelo,
+                                contents=conteudos,
+                                config=types.GenerateContentConfig(
+                                    response_mime_type="application/json",
+                                    temperature=0.0
+                                )
+                            )
+                            break
+                        except Exception as err:
+                            ultimo_erro = err
+                            continue
+                    
+                    if response is None:
+                        raise ultimo_erro
+
                     st.session_state["dados_extraidos"] = json.loads(response.text)
                     st.success("✅ Leitura concluída! Confira e edite os campos abaixo antes de gerar o arquivo final.")
                 except Exception as e:
                     st.error(f"Erro ao processar os arquivos: {e}")
-
 if "dados_extraidos" in st.session_state:
     dados = st.session_state["dados_extraidos"]
     
