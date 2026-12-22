@@ -6,6 +6,8 @@ from google import genai
 from google.genai import types
 from docx import Document
 from docx.shared import Pt, Cm
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 
 st.set_page_config(page_title="Transcritor de Históricos - CTPM", layout="wide")
 
@@ -39,6 +41,7 @@ DISCIPLINAS_EF_5_8 = [
     "Educação Artística", "Ensino Religioso", "Educação Física",
     "Redação", "L.E.M. Inglês", "Ed. Soc. e Desenvolv.", "Desenho"
 ]
+
 def extrair_dados_gemini(file_bytes, mime_type, key):
     client = genai.Client(api_key=key)
     
@@ -127,14 +130,22 @@ def compactar_tabela(tabela, tamanho_fonte=8.0):
                 for r in p.runs:
                     r.font.size = Pt(tamanho_fonte)
 
+def ajustar_largura_total(tabela):
+    tblPr = tabela._tbl.tblPr
+    tblW = tblPr.find(qn('w:tblW'))
+    if tblW is not None:
+        tblPr.remove(tblW)
+    tblW = OxmlElement('w:tblW')
+    tblW.set(qn('w:w'), '5000')
+    tblW.set(qn('w:type'), 'pct')
+    tblPr.append(tblW)
+
 def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef):
     doc = Document("modelo.docx")
     
     for section in doc.sections:
         section.top_margin = Cm(0.8)
         section.bottom_margin = Cm(0.8)
-        section.left_margin = Cm(1.0)
-        section.right_margin = Cm(1.0)
 
     for p in doc.paragraphs:
         p.paragraph_format.space_before = Pt(1)
@@ -162,6 +173,7 @@ def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef):
             p.text = texto
 
     def preencher_tabela_notas(tabela, df, series_cols, tamanho_fonte=8.5):
+        ajustar_largura_total(tabela)
         compactar_tabela(tabela, tamanho_fonte)
         mapa_df = {str(row["disciplina"]).strip().lower(): row for _, row in df.iterrows()}
         
@@ -194,6 +206,7 @@ def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef):
                         col_idx += 1
 
     def preencher_tabela_estudos(tabela, df_est, tamanho_fonte=8.0):
+        ajustar_largura_total(tabela)
         compactar_tabela(tabela, tamanho_fonte)
         for i, (_, r) in enumerate(df_est.iterrows()):
             if i + 1 < len(tabela.rows):
@@ -244,6 +257,7 @@ if arquivo is not None:
                     st.success("✅ Leitura concluída! Confira e edite os campos abaixo antes de gerar o arquivo final.")
                 except Exception as e:
                     st.error(f"Erro ao processar o arquivo: {e}")
+
 if "dados_extraidos" in st.session_state:
     dados = st.session_state["dados_extraidos"]
     
