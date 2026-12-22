@@ -1,0 +1,257 @@
+import streamlit as st
+import pandas as pd
+import json
+import io
+from google import genai
+from google.genai import types
+from docx import Document
+
+st.set_page_config(page_title="Transcritor de Históricos - CTPM", layout="wide")
+
+st.title("📄 Transcritor Inteligente de Históricos Escolares")
+st.markdown("Faça o upload do histórico antigo (PDF digital, PDF escaneado à mão ou DOCX), revise os dados na tela e baixe o modelo oficial preenchido.")
+
+with st.sidebar:
+    st.header("🔑 Configuração")
+    api_key = st.secrets.get("GEMINI_API_KEY", "")
+    if not api_key:
+        api_key = st.text_input("Cole sua Chave de API do Gemini:", type="password")
+    st.info("Dica: Os dados são processados em memória e não ficam salvos no servidor.")
+
+DISCIPLINAS_EM = [
+    "Língua Portuguesa", "Arte", "Literatura (ênfase brasileira)", "L.E.M. Inglês",
+    "História", "Geografia", "Matemática", "Física", "Química", "Biologia",
+    "Biologia e Programas de Saúde", "Programas de Saúde", "Educação Artística",
+    "Ensino Religioso", "Educação Física", "L.E.M. Inglês (Div)", "Literatura",
+    "Redação e Expressão", "Filosofia", "Sociologia"
+]
+
+DISCIPLINAS_EF_1_4 = [
+    "Português", "Matemática", "Estudos Sociais", "Ciências e PS",
+    "Programas de Saúde", "Educação Artística", "Ensino Religioso",
+    "Educação Física", "Redação e Expressão"
+]
+
+DISCIPLINAS_EF_5_8 = [
+    "Português", "Matemática", "Geografia", "História",
+    "Ciências Físicas e Biol", "Programas de Saúde", "Ciênc. Fís. Biol. e PS",
+    "Educação Artística", "Ensino Religioso", "Educação Física",
+    "Redação", "L.E.M. Inglês", "Ed. Soc. e Desenvolv.", "Desenho"
+]
+def extrair_dados_gemini(file_bytes, mime_type, key):
+    client = genai.Client(api_key=key)
+    
+    prompt = f"""
+    Você é um especialista em registros escolares de Minas Gerais (Colégio Tiradentes da PMMG).
+    Analise este histórico escolar (pode conter escrita manuscrita antiga ou impressa) e extraia todos os dados disponíveis em formato JSON estrito.
+
+    Padronize os nomes das disciplinas para baterem EXATAMENTE com as listas abaixo quando houver equivalência:
+    - Ensino Médio: {DISCIPLINAS_EM}
+    - Fundamental 1ª a 4ª série: {DISCIPLINAS_EF_1_4}
+    - Fundamental 5ª a 8ª série: {DISCIPLINAS_EF_5_8}
+
+    Retorne APENAS um JSON válido com esta estrutura exata (use "" para campos não encontrados):
+    {{
+      "aluno": {{
+        "nome": "", "naturalidade": "", "estado_nat": "", "sexo": "",
+        "dia_nasc": "", "mes_nasc": "", "ano_nasc": "", "pai": "", "mae": "",
+        "rg": "", "orgao_exp": "", "uf_rg": "", "ano_conclusao": ""
+      }},
+      "ensino_medio": [
+        {{"disciplina": "Língua Portuguesa", "nota_1": "", "ch_1": "", "faltas_1": "", "nota_2": "", "ch_2": "", "faltas_2": "", "nota_3": "", "ch_3": "", "faltas_3": ""}}
+      ],
+      "fundamental_1_4": [
+        {{"disciplina": "Português", "nota_1": "", "ch_1": "", "faltas_1": "", "nota_2": "", "ch_2": "", "faltas_2": "", "nota_3": "", "ch_3": "", "faltas_3": "", "nota_4": "", "ch_4": "", "faltas_4": ""}}
+      ],
+      "fundamental_5_8": [
+        {{"disciplina": "Português", "nota_5": "", "ch_5": "", "faltas_5": "", "nota_6": "", "ch_6": "", "faltas_6": "", "nota_7": "", "ch_7": "", "faltas_7": "", "nota_8": "", "ch_8": "", "faltas_8": ""}}
+      ],
+      "estudos_em": [
+        {{"serie": "1ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
+        {{"serie": "2ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
+        {{"serie": "3ª", "ano": "", "escola": "", "municipio": "", "uf": ""}}
+      ],
+      "estudos_ef": [
+        {{"serie": "1ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
+        {{"serie": "2ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
+        {{"serie": "3ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
+        {{"serie": "4ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
+        {{"serie": "5ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
+        {{"serie": "6ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
+        {{"serie": "7ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
+        {{"serie": "8ª", "ano": "", "escola": "", "municipio": "", "uf": ""}}
+      ]
+    }}
+    """
+
+    response = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=[
+            types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
+            prompt
+        ],
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            temperature=0.1
+        )
+    )
+    return json.loads(response.text)
+def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef):
+    doc = Document("modelo.docx")
+    
+    for p in doc.paragraphs:
+        if "Certificamos que" in p.text:
+            texto = p.text
+            substituicoes = [
+                ("xxxxxxx", dados_aluno.get("nome", "")),
+                ("xxx", dados_aluno.get("naturalidade", "")),
+                ("xxxx", dados_aluno.get("estado_nat", "")),
+                ("xxxx", dados_aluno.get("sexo", "")),
+                ("xx", dados_aluno.get("dia_nasc", "")),
+                ("xxx", dados_aluno.get("mes_nasc", "")),
+                ("xxxx", dados_aluno.get("ano_nasc", "")),
+                ("xxxxx", dados_aluno.get("pai", "")),
+                ("xxxxx", dados_aluno.get("mae", "")),
+                ("xxxxx", dados_aluno.get("rg", "")),
+                ("xxxxx", dados_aluno.get("orgao_exp", "")),
+                ("xx", dados_aluno.get("uf_rg", "")),
+                ("2001", dados_aluno.get("ano_conclusao", "")),
+            ]
+            for alvo, valor in substituicoes:
+                if valor:
+                    texto = texto.replace(alvo, str(valor), 1)
+            p.text = texto
+
+    def preencher_tabela_notas(tabela, df, series_cols):
+        mapa_df = {str(row["disciplina"]).strip().lower(): row for _, row in df.iterrows()}
+        for row in tabela.rows:
+            nome_celula = ""
+            for idx in:
+                if idx < len(row.cells):
+                    txt = row.cells[idx].text.strip()
+                    if txt and txt not in ["Base Nacional Comum", "Parte Diversificada", "Componente Curricular", "Conteúdos Específicos"]:
+                        nome_celula = txt
+                        break
+            
+            chave = nome_celula.lower()
+            if chave in mapa_df:
+                dados_linha = mapa_df[chave]
+                col_idx = 2
+                for s in series_cols:
+                    for campo in [f"nota_{s}", f"ch_{s}", f"faltas_{s}"]:
+                        if col_idx < len(row.cells):
+                            val = str(dados_linha.get(campo, "")).strip()
+                            if val and val not in ["None", "nan"]:
+                                row.cells[col_idx].text = val
+                        col_idx += 1
+
+    if len(doc.tables) >= 5:
+        preencher_tabela_notas(doc.tables[0], df_em, ["1", "2", "3"])
+        preencher_tabela_notas(doc.tables[2], df_ef14, ["1", "2", "3", "4"])
+        preencher_tabela_notas(doc.tables[3], df_ef58, ["5", "6", "7", "8"])
+
+        for i, (_, r) in enumerate(df_est_em.iterrows()):
+            if i + 1 < len(doc.tables[1].rows):
+                row_cells = doc.tables[1].rows[i + 1].cells
+                row_cells[1].text = str(r.get("ano", ""))
+                row_cells[2].text = str(r.get("escola", ""))
+                row_cells[3].text = str(r.get("municipio", ""))
+                row_cells[4].text = str(r.get("uf", ""))
+
+        for i, (_, r) in enumerate(df_est_ef.iterrows()):
+            if i + 1 < len(doc.tables[4].rows):
+                row_cells = doc.tables[4].rows[i + 1].cells
+                row_cells[1].text = str(r.get("ano", ""))
+                row_cells[2].text = str(r.get("escola", ""))
+                row_cells[3].text = str(r.get("municipio", ""))
+                row_cells[4].text = str(r.get("uf", ""))
+
+    buffer = io.BytesIO()
+    doc.save(buffer)
+    buffer.seek(0)
+    return buffer
+arquivo = st.file_uploader("1️⃣ Envie o Histórico Escolar Antigo (PDF ou DOCX)", type=["pdf", "docx"])
+
+if arquivo is not None:
+    if not api_key:
+        st.warning("⚠️ Por favor, insira sua Chave de API do Gemini na barra lateral esquerda para iniciar a leitura.")
+    else:
+        if st.button("🔍 Ler e Extrair Dados do Histórico", type="primary"):
+            with st.spinner("A IA está lendo o documento e organizando as disciplinas..."):
+                try:
+                    if arquivo.name.endswith(".pdf"):
+                        dados = extrair_dados_gemini(arquivo.getvalue(), "application/pdf", api_key)
+                    else:
+                        doc_in = Document(arquivo)
+                        texto_docx = "\n".join([p.text for p in doc_in.paragraphs])
+                        for t in doc_in.tables:
+                            for r in t.rows:
+                                texto_docx += "\n" + " | ".join([c.text.strip() for c in r.cells])
+                        dados = extrair_dados_gemini(texto_docx.encode("utf-8"), "text/plain", api_key)
+                    
+                    st.session_state["dados_extraidos"] = dados
+                    st.success("✅ Leitura concluída! Confira e edite os campos abaixo antes de gerar o arquivo final.")
+                except Exception as e:
+                    st.error(f"Erro ao processar o arquivo: {e}")
+if "dados_extraidos" in st.session_state:
+    dados = st.session_state["dados_extraidos"]
+    
+    st.subheader("2️⃣ Dados Pessoais do Aluno")
+    aluno = dados.get("aluno", {})
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        aluno["nome"] = st.text_input("Nome Completo", aluno.get("nome", ""))
+        aluno["pai"] = st.text_input("Nome do Pai", aluno.get("pai", ""))
+        aluno["mae"] = st.text_input("Nome da Mãe", aluno.get("mae", ""))
+    with col2:
+        aluno["naturalidade"] = st.text_input("Naturalidade", aluno.get("naturalidade", ""))
+        aluno["estado_nat"] = st.text_input("Estado (UF)", aluno.get("estado_nat", ""))
+        aluno["sexo"] = st.text_input("Sexo", aluno.get("sexo", ""))
+    with col3:
+        aluno["rg"] = st.text_input("Identidade (RG)", aluno.get("rg", ""))
+        aluno["orgao_exp"] = st.text_input("Órgão Expedidor", aluno.get("orgao_exp", ""))
+        aluno["ano_conclusao"] = st.text_input("Ano de Conclusão", aluno.get("ano_conclusao", ""))
+
+    st.subheader("3️⃣ Conferência e Edição das Notas (Clique nas células para editar)")
+    aba1, aba2, aba3, aba4 = st.tabs([
+        "📘 Ensino Médio (1ª a 3ª)",
+        "📗 Fundamental (1ª a 4ª)",
+        "📙 Fundamental (5ª a 8ª)",
+        "🏫 Escolas Anteriores"
+    ])
+
+    with aba1:
+        df_em = pd.DataFrame(dados.get("ensino_medio", []))
+        df_em_editado = st.data_editor(df_em, num_rows="dynamic", use_container_width=True)
+
+    with aba2:
+        df_ef14 = pd.DataFrame(dados.get("fundamental_1_4", []))
+        df_ef14_editado = st.data_editor(df_ef14, num_rows="dynamic", use_container_width=True)
+
+    with aba3:
+        df_ef58 = pd.DataFrame(dados.get("fundamental_5_8", []))
+        df_ef58_editado = st.data_editor(df_ef58, num_rows="dynamic", use_container_width=True)
+
+    with aba4:
+        st.markdown("**Ensino Médio**")
+        df_est_em_editado = st.data_editor(pd.DataFrame(dados.get("estudos_em", [])), use_container_width=True)
+        st.markdown("**Ensino Fundamental**")
+        df_est_ef_editado = st.data_editor(pd.DataFrame(dados.get("estudos_ef", [])), use_container_width=True)
+
+    st.divider()
+    if st.button("📥 Gerar Histórico no Modelo Padrão (.docx)", type="primary"):
+        try:
+            arquivo_final = preencher_docx(
+                aluno, df_em_editado, df_ef14_editado, df_ef58_editado, df_est_em_editado, df_est_ef_editado
+            )
+            nome_saida = f"Historico_{aluno.get('nome', 'Aluno').replace(' ', '_')}.docx"
+            st.download_button(
+                label="⬇️ Clique aqui para baixar o arquivo Word pronto",
+                data=arquivo_final,
+                file_name=nome_saida,
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            )
+        except FileNotFoundError:
+            st.error("❌ Arquivo 'modelo.docx' não encontrado no repositório do GitHub. Certifique-se de que o nome está exatamente 'modelo.docx'.")
+        except Exception as e:
+            st.error(f"Erro ao gerar o documento: {e}")
