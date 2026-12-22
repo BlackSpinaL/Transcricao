@@ -12,14 +12,14 @@ from docx.oxml.ns import qn
 st.set_page_config(page_title="Transcritor de Históricos - CTPM", layout="wide")
 
 st.title("📄 Transcritor Inteligente de Históricos Escolares")
-st.markdown("Faça o upload do histórico antigo (PDF digital, PDF escaneado à mão ou DOCX), revise os dados na tela e baixe o modelo oficial preenchido.")
+st.markdown("Faça o upload do histórico antigo (Fotos JPG/PNG frente e verso, PDF ou DOCX), revise os dados na tela e baixe o modelo oficial preenchido.")
 
 with st.sidebar:
     st.header("🔑 Configuração")
     api_key = st.secrets.get("GEMINI_API_KEY", "")
     if not api_key:
         api_key = st.text_input("Cole sua Chave de API do Gemini:", type="password")
-    st.info("Dica: Os dados são processados em memória e não ficam salvos no servidor.")
+    st.info("Dica: Você pode selecionar várias fotos (frente e verso) de uma só vez.")
 
 DISCIPLINAS_EM = [
     "Língua Portuguesa", "Arte", "Literatura (ênfase brasileira)", "L.E.M. Inglês",
@@ -41,79 +41,6 @@ DISCIPLINAS_EF_5_8 = [
     "Educação Artística", "Ensino Religioso", "Educação Física",
     "Redação", "L.E.M. Inglês", "Ed. Soc. e Desenvolv.", "Desenho"
 ]
-
-def extrair_dados_gemini(file_bytes, mime_type, key):
-    client = genai.Client(api_key=key)
-    
-    prompt = f"""
-    Você é um especialista em paleografia e registros escolares antigos de Minas Gerais (Colégio Tiradentes da PMMG - Lavras/MG).
-    Analise com extremo rigor este histórico escolar manuscrito e extraia os dados em JSON estrito.
-
-    ATENÇÃO À GEOMETRIA DO FORMULÁRIO ANTIGO:
-    1. O documento é dividido em blocos horizontais por SÉRIE (de cima para baixo):
-       - Frente: 1ª Série (1997), 2ª Série (1998), 3ª Série (1999) do Ensino Médio.
-       - Verso: 1ª Série, 2ª Série (1990), 3ª Série (1991), 4ª Série (1992), 5ª Série (1993), 6ª Série (1994), 7ª Série (1995), 8ª Série (1996) do Ensino Fundamental.
-    2. Dentro de cada bloco de série, as disciplinas ficam nas COLUNAS (escritas na vertical) e os valores descem em 3 LINHAS:
-       - Linha 1: Aproveitamento / Nota (atenção: números como 78, 79, 75 têm o '7' cortado no meio — não confunda '7' com '1'!).
-       - Linha 2: C.H. Curricular (Carga Horária).
-       - Linha 3: Faltas / Horas.
-    3. Na "Parte Diversificada" (lado direito de cada bloco), leia com atenção os nomes escritos à mão na vertical para associar cada coluna à matéria certa:
-       - No Ensino Médio: Redação, Sociologia, Literatura, Inglês.
-       - No Ensino Fundamental (5ª a 8ª): Inglês, Redação, Ed. Social, Desenho.
-    4. Nas 1ª a 4ª séries (anos 1990 a 1992), se houver apenas carga horária global (ex: 1304:00, 653:30, 600:00) e notas específicas apenas em algumas colunas, NÃO invente nem desloque valores para Português/Matemática se a coluna estiver vazia.
-    5. Não duplique L.E.M. Inglês na Base Nacional Comum e na Parte Diversificada: coloque apenas onde ela aparece na ficha.
-
-    Padronize os nomes das disciplinas para baterem EXATAMENTE com estas listas:
-    - Ensino Médio: {DISCIPLINAS_EM}
-    - Fundamental 1ª a 4ª série: {DISCIPLINAS_EF_1_4}
-    - Fundamental 5ª a 8ª série: {DISCIPLINAS_EF_5_8}
-
-    Retorne APENAS um JSON válido com esta estrutura exata (use "" para campos vazios):
-    {{
-      "aluno": {{
-        "nome": "", "naturalidade": "", "estado_nat": "", "sexo": "",
-        "dia_nasc": "", "mes_nasc": "", "ano_nasc": "", "pai": "", "mae": "",
-        "rg": "", "orgao_exp": "", "uf_rg": "", "ano_conclusao": ""
-      }},
-      "ensino_medio": [
-        {{"disciplina": "Língua Portuguesa", "nota_1": "", "ch_1": "", "faltas_1": "", "nota_2": "", "ch_2": "", "faltas_2": "", "nota_3": "", "ch_3": "", "faltas_3": ""}}
-      ],
-      "fundamental_1_4": [
-        {{"disciplina": "Português", "nota_1": "", "ch_1": "", "faltas_1": "", "nota_2": "", "ch_2": "", "faltas_2": "", "nota_3": "", "ch_3": "", "faltas_3": "", "nota_4": "", "ch_4": "", "faltas_4": ""}}
-      ],
-      "fundamental_5_8": [
-        {{"disciplina": "Português", "nota_5": "", "ch_5": "", "faltas_5": "", "nota_6": "", "ch_6": "", "faltas_6": "", "nota_7": "", "ch_7": "", "faltas_7": "", "nota_8": "", "ch_8": "", "faltas_8": ""}}
-      ],
-      "estudos_em": [
-        {{"serie": "1ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
-        {{"serie": "2ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
-        {{"serie": "3ª", "ano": "", "escola": "", "municipio": "", "uf": ""}}
-      ],
-      "estudos_ef": [
-        {{"serie": "1ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
-        {{"serie": "2ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
-        {{"serie": "3ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
-        {{"serie": "4ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
-        {{"serie": "5ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
-        {{"serie": "6ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
-        {{"serie": "7ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
-        {{"serie": "8ª", "ano": "", "escola": "", "municipio": "", "uf": ""}}
-      ]
-    }}
-    """
-
-    response = client.models.generate_content(
-        model="gemini-3-flash-preview",
-        contents=[
-            types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
-            prompt
-        ],
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            temperature=0.0
-        )
-    )
-    return json.loads(response.text)
 def escrever_celula_compacta(cell, texto, tamanho_fonte=8.5):
     texto = str(texto).strip()
     if not texto or texto in ["None", "nan"]:
@@ -248,29 +175,103 @@ def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef):
     doc.save(buffer)
     buffer.seek(0)
     return buffer
-arquivo = st.file_uploader("1️⃣ Envie o Histórico Escolar Antigo (PDF ou DOCX)", type=["pdf", "docx"])
+arquivos = st.file_uploader(
+    "1️⃣ Envie o Histórico Escolar (Fotos JPG/PNG frente e verso, PDF ou DOCX)",
+    type=["pdf", "docx", "jpg", "jpeg", "png"],
+    accept_multiple_files=True
+)
 
-if arquivo is not None:
+if arquivos:
     if not api_key:
         st.warning("⚠️ Por favor, insira sua Chave de API do Gemini na barra lateral esquerda para iniciar a leitura.")
     else:
         if st.button("🔍 Ler e Extrair Dados do Histórico", type="primary"):
-            with st.spinner("A IA está lendo o documento e organizando as disciplinas..."):
+            with st.spinner("A IA está analisando as imagens/documentos e organizando as disciplinas..."):
                 try:
-                    if arquivo.name.endswith(".pdf"):
-                        dados = extrair_dados_gemini(arquivo.getvalue(), "application/pdf", api_key)
-                    else:
-                        doc_in = Document(arquivo)
-                        texto_docx = "\n".join([p.text for p in doc_in.paragraphs])
-                        for t in doc_in.tables:
-                            for r in t.rows:
-                                texto_docx += "\n" + " | ".join([c.text.strip() for c in r.cells])
-                        dados = extrair_dados_gemini(texto_docx.encode("utf-8"), "text/plain", api_key)
+                    client = genai.Client(api_key=api_key)
+                    conteudos = []
                     
-                    st.session_state["dados_extraidos"] = dados
+                    for arq in arquivos:
+                        nome = arq.name.lower()
+                        if nome.endswith(".pdf"):
+                            conteudos.append(types.Part.from_bytes(data=arq.getvalue(), mime_type="application/pdf"))
+                        elif nome.endswith((".jpg", ".jpeg")):
+                            conteudos.append(types.Part.from_bytes(data=arq.getvalue(), mime_type="image/jpeg"))
+                        elif nome.endswith(".png"):
+                            conteudos.append(types.Part.from_bytes(data=arq.getvalue(), mime_type="image/png"))
+                        elif nome.endswith(".docx"):
+                            doc_in = Document(arq)
+                            texto_docx = "\n".join([p.text for p in doc_in.paragraphs])
+                            for t in doc_in.tables:
+                                for r in t.rows:
+                                    texto_docx += "\n" + " | ".join([c.text.strip() for c in r.cells])
+                            conteudos.append(texto_docx)
+
+                    prompt_instrucao = f"""
+                    Você é um especialista em paleografia e registros escolares antigos de Minas Gerais (Colégio Tiradentes da PMMG - Lavras/MG).
+                    Analise todas as páginas/imagens enviadas deste histórico escolar e consolide os dados em um único JSON estrito.
+
+                    ATENÇÃO À GEOMETRIA DO FORMULÁRIO ANTIGO:
+                    1. Frente: 1ª, 2ª e 3ª Séries do Ensino Médio. Verso: 1ª a 8ª Séries do Ensino Fundamental.
+                    2. Dentro de cada bloco de série, as disciplinas ficam nas COLUNAS (escritas na vertical) e os valores descem em 3 LINHAS:
+                       - Linha 1: Nota / Aproveitamento (cuidado: não confunda o '7' cortado com '1').
+                       - Linha 2: C.H. Curricular.
+                       - Linha 3: Faltas / Horas.
+                    3. Na Parte Diversificada, leia os nomes escritos à mão na vertical para associar cada coluna à matéria certa.
+                    4. Não duplique L.E.M. Inglês na Base Nacional Comum e na Parte Diversificada.
+
+                    Padronize os nomes das disciplinas para baterem EXATAMENTE com estas listas:
+                    - Ensino Médio: {DISCIPLINAS_EM}
+                    - Fundamental 1ª a 4ª série: {DISCIPLINAS_EF_1_4}
+                    - Fundamental 5ª a 8ª série: {DISCIPLINAS_EF_5_8}
+
+                    Retorne APENAS um JSON válido com esta estrutura exata (use "" para campos vazios):
+                    {{
+                      "aluno": {{
+                        "nome": "", "naturalidade": "", "estado_nat": "", "sexo": "",
+                        "dia_nasc": "", "mes_nasc": "", "ano_nasc": "", "pai": "", "mae": "",
+                        "rg": "", "orgao_exp": "", "uf_rg": "", "ano_conclusao": ""
+                      }},
+                      "ensino_medio": [
+                        {{"disciplina": "Língua Portuguesa", "nota_1": "", "ch_1": "", "faltas_1": "", "nota_2": "", "ch_2": "", "faltas_2": "", "nota_3": "", "ch_3": "", "faltas_3": ""}}
+                      ],
+                      "fundamental_1_4": [
+                        {{"disciplina": "Português", "nota_1": "", "ch_1": "", "faltas_1": "", "nota_2": "", "ch_2": "", "faltas_2": "", "nota_3": "", "ch_3": "", "faltas_3": "", "nota_4": "", "ch_4": "", "faltas_4": ""}}
+                      ],
+                      "fundamental_5_8": [
+                        {{"disciplina": "Português", "nota_5": "", "ch_5": "", "faltas_5": "", "nota_6": "", "ch_6": "", "faltas_6": "", "nota_7": "", "ch_7": "", "faltas_7": "", "nota_8": "", "ch_8": "", "faltas_8": ""}}
+                      ],
+                      "estudos_em": [
+                        {{"serie": "1ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
+                        {{"serie": "2ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
+                        {{"serie": "3ª", "ano": "", "escola": "", "municipio": "", "uf": ""}}
+                      ],
+                      "estudos_ef": [
+                        {{"serie": "1ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
+                        {{"serie": "2ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
+                        {{"serie": "3ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
+                        {{"serie": "4ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
+                        {{"serie": "5ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
+                        {{"serie": "6ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
+                        {{"serie": "7ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
+                        {{"serie": "8ª", "ano": "", "escola": "", "municipio": "", "uf": ""}}
+                      ]
+                    }}
+                    """
+                    conteudos.append(prompt_instrucao)
+
+                    response = client.models.generate_content(
+                        model="gemini-3-flash-preview",
+                        contents=conteudos,
+                        config=types.GenerateContentConfig(
+                            response_mime_type="application/json",
+                            temperature=0.0
+                        )
+                    )
+                    st.session_state["dados_extraidos"] = json.loads(response.text)
                     st.success("✅ Leitura concluída! Confira e edite os campos abaixo antes de gerar o arquivo final.")
                 except Exception as e:
-                    st.error(f"Erro ao processar o arquivo: {e}")
+                    st.error(f"Erro ao processar os arquivos: {e}")
 
 if "dados_extraidos" in st.session_state:
     dados = st.session_state["dados_extraidos"]
