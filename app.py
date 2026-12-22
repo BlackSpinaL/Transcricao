@@ -126,7 +126,7 @@ def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef):
         mapa_df = {str(row["disciplina"]).strip().lower(): row for _, row in df.iterrows()}
         for row in tabela.rows:
             nome_celula = ""
-            for idx in:
+            for idx in range(2):
                 if idx < len(row.cells):
                     txt = row.cells[idx].text.strip()
                     if txt and txt not in ["Base Nacional Comum", "Parte Diversificada", "Componente Curricular", "Conteúdos Específicos"]:
