@@ -21,7 +21,7 @@ with st.sidebar:
     api_key = st.secrets.get("GEMINI_API_KEY", "")
     if not api_key:
         api_key = st.text_input("Cole sua Chave de API do Gemini:", type="password")
-    st.info("Dica: Os subtotais e totais de carga horária são calculados automaticamente ao gerar o Word.")
+    st.info("Dica: Os subtotais, totais de carga horária e '--' nos campos vazios são preenchidos automaticamente.")
 
 DISCIPLINAS_EM_BNC = [
     "Língua Portuguesa", "Arte", "Literatura (ênfase brasileira)", "L.E.M. Inglês",
@@ -79,10 +79,14 @@ def somar_cargas_horarias(lista_valores):
         return f"{horas}:{minutos:02d}"
     return str(horas)
 
-def escrever_celula_compacta(cell, texto, tamanho_fonte=8.5):
+def escrever_celula_compacta(cell, texto, tamanho_fonte=8.5, preencher_vazio=False):
     texto = str(texto).strip()
-    if not texto or texto in ["None", "nan"]:
-        return
+    if not texto or texto in ["None", "nan", "-"]:
+        if preencher_vazio:
+            texto = "--"
+        else:
+            return
+    fonte_final = tamanho_fonte - 0.5 if len(texto) >= 5 and ":" in texto else tamanho_fonte
     if cell.paragraphs:
         p = cell.paragraphs[0]
         p.paragraph_format.space_before = Pt(0)
@@ -90,16 +94,28 @@ def escrever_celula_compacta(cell, texto, tamanho_fonte=8.5):
         p.paragraph_format.line_spacing = 0.95
         if p.runs:
             p.runs[0].text = texto
-            p.runs[0].font.size = Pt(tamanho_fonte)
+            p.runs[0].font.size = Pt(fonte_final)
             for r in p.runs[1:]:
                 r.text = ""
         else:
             run = p.add_run(texto)
-            run.font.size = Pt(tamanho_fonte)
+            run.font.size = Pt(fonte_final)
     else:
         cell.text = texto
 
 def compactar_tabela(tabela, tamanho_fonte=8.0):
+    tblPr = tabela._tbl.tblPr
+    tblCellMar = tblPr.find(qn('w:tblCellMar'))
+    if tblCellMar is not None:
+        tblPr.remove(tblCellMar)
+    tblCellMar = OxmlElement('w:tblCellMar')
+    for lado, val in [('left', '35'), ('right', '35'), ('top', '15'), ('bottom', '15')]:
+        node = OxmlElement(f'w:{lado}')
+        node.set(qn('w:w'), val)
+        node.set(qn('w:type'), 'dxa')
+        tblCellMar.append(node)
+    tblPr.append(tblCellMar)
+
     for row in tabela.rows:
         for cell in row.cells:
             for p in cell.paragraphs:
@@ -122,8 +138,10 @@ def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef, d
     doc = Document("modelo.docx")
     
     for section in doc.sections:
-        section.top_margin = Cm(0.8)
-        section.bottom_margin = Cm(0.8)
+        section.top_margin = Cm(0.75)
+        section.bottom_margin = Cm(0.75)
+        section.left_margin = Cm(0.8)
+        section.right_margin = Cm(0.8)
 
     obs_preenchidas = 0
     for p in doc.paragraphs:
@@ -211,10 +229,10 @@ def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef, d
                     c_ch = col_inicio + idx_s * 3 + 1
                     if subtotal_count == 1 and bnc_lista:
                         vals = [r.get(f"ch_{s}", "") for _, r in df.iterrows() if str(r.get("disciplina", "")).strip() in bnc_lista and "div" not in str(r.get("bloco", "")).lower()]
-                        escrever_celula_compacta(row.cells[c_ch], somar_cargas_horarias(vals), tamanho_fonte)
+                        escrever_celula_compacta(row.cells[c_ch], somar_cargas_horarias(vals), tamanho_fonte, preencher_vazio=True)
                     elif subtotal_count == 2 and div_lista:
                         vals = [r.get(f"ch_{s}", "") for _, r in df.iterrows() if str(r.get("disciplina", "")).strip() in div_lista or "div" in str(r.get("bloco", "")).lower()]
-                        escrever_celula_compacta(row.cells[c_ch], somar_cargas_horarias(vals), tamanho_fonte)
+                        escrever_celula_compacta(row.cells[c_ch], somar_cargas_horarias(vals), tamanho_fonte, preencher_vazio=True)
                 continue
 
             if "total da carga horária" in chave or "total carga horária" in chave:
@@ -224,45 +242,48 @@ def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef, d
                     total_str = somar_cargas_horarias(vals)
                     if not total_str and idx_s < len(df_resumo):
                         total_str = str(df_resumo.iloc[idx_s].get("carga_horaria_total", ""))
-                    escrever_celula_compacta(row.cells[c_nota], total_str, tamanho_fonte)
+                    escrever_celula_compacta(row.cells[c_nota], total_str, tamanho_fonte, preencher_vazio=True)
                 continue
 
             if "dias letivos" in chave:
                 for idx_s in range(min(len(series_cols), len(df_resumo))):
                     c_nota = col_inicio + idx_s * 3
-                    escrever_celula_compacta(row.cells[c_nota], df_resumo.iloc[idx_s].get("dias_letivos", ""), tamanho_fonte)
+                    escrever_celula_compacta(row.cells[c_nota], df_resumo.iloc[idx_s].get("dias_letivos", ""), tamanho_fonte, preencher_vazio=True)
                 continue
 
             if "mínimo para promoção" in chave:
                 for idx_s in range(min(len(series_cols), len(df_resumo))):
                     c_nota = col_inicio + idx_s * 3
-                    escrever_celula_compacta(row.cells[c_nota], df_resumo.iloc[idx_s].get("minimo_promocao", ""), tamanho_fonte)
+                    escrever_celula_compacta(row.cells[c_nota], df_resumo.iloc[idx_s].get("minimo_promocao", ""), tamanho_fonte, preencher_vazio=True)
                 continue
 
             if "resultado final" in chave:
                 for idx_s in range(min(len(series_cols), len(df_resumo))):
                     c_nota = col_inicio + idx_s * 3
-                    escrever_celula_compacta(row.cells[c_nota], df_resumo.iloc[idx_s].get("resultado_final", ""), tamanho_fonte)
+                    escrever_celula_compacta(row.cells[c_nota], df_resumo.iloc[idx_s].get("resultado_final", ""), tamanho_fonte, preencher_vazio=True)
+                continue
+
+            if not chave or chave in ["nota", "c.h.", "faltas", "aproveitamento global"] or "histórico escolar" in chave or "série" in chave:
                 continue
 
             mapa_alvo = mapa_div if bloco_atual == "div" else mapa_bnc
             if chave not in mapa_alvo and bloco_atual == "div" and chave in mapa_bnc and chave != "l.e.m. inglês":
                 mapa_alvo = mapa_bnc
 
-            if chave in mapa_alvo:
-                dados_linha = mapa_alvo[chave]
-                col_idx = col_inicio
-                for idx_s, s in enumerate(series_cols):
-                    for offset, campo in enumerate([f"nota_{s}", f"ch_{s}", f"faltas_{s}"]):
-                        if col_idx < len(row.cells):
-                            if offset == 2 and col_idx in colunas_faltas_mescladas:
-                                if idx_s < len(df_resumo):
-                                    freq = str(df_resumo.iloc[idx_s].get("frequencia", "")).strip()
-                                    if freq:
-                                        escrever_celula_compacta(row.cells[col_idx], f"Freqüência: {freq}", tamanho_fonte)
-                            else:
-                                escrever_celula_compacta(row.cells[col_idx], dados_linha.get(campo, ""), tamanho_fonte)
-                        col_idx += 1
+            dados_linha = mapa_alvo.get(chave, {})
+            col_idx = col_inicio
+            for idx_s, s in enumerate(series_cols):
+                for offset, campo in enumerate([f"nota_{s}", f"ch_{s}", f"faltas_{s}"]):
+                    if col_idx < len(row.cells):
+                        if offset == 2 and col_idx in colunas_faltas_mescladas:
+                            if idx_s < len(df_resumo):
+                                freq = str(df_resumo.iloc[idx_s].get("frequencia", "")).strip()
+                                if freq:
+                                    escrever_celula_compacta(row.cells[col_idx], f"Freqüência: {freq}", tamanho_fonte)
+                        else:
+                            val = dados_linha.get(campo, "") if isinstance(dados_linha, dict) or hasattr(dados_linha, "get") else ""
+                            escrever_celula_compacta(row.cells[col_idx], val, tamanho_fonte, preencher_vazio=True)
+                    col_idx += 1
 
     def preencher_tabela_estudos(tabela, df_est, tamanho_fonte=8.0):
         ajustar_largura_total(tabela)
@@ -270,23 +291,23 @@ def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef, d
         for i, (_, r) in enumerate(df_est.iterrows()):
             if i + 1 < len(tabela.rows):
                 row_cells = tabela.rows[i + 1].cells
-                escrever_celula_compacta(row_cells[1], r.get("ano", ""), tamanho_fonte)
-                escrever_celula_compacta(row_cells[2], r.get("escola", ""), tamanho_fonte)
-                escrever_celula_compacta(row_cells[3], r.get("municipio", ""), tamanho_fonte)
-                escrever_celula_compacta(row_cells[4], r.get("uf", ""), tamanho_fonte)
+                escrever_celula_compacta(row_cells[1], r.get("ano", ""), tamanho_fonte, preencher_vazio=True)
+                escrever_celula_compacta(row_cells[2], r.get("escola", ""), tamanho_fonte, preencher_vazio=True)
+                escrever_celula_compacta(row_cells[3], r.get("municipio", ""), tamanho_fonte, preencher_vazio=True)
+                escrever_celula_compacta(row_cells[4], r.get("uf", ""), tamanho_fonte, preencher_vazio=True)
 
     for tabela in doc.tables:
         texto_cabecalho = " ".join([c.text.strip() for r in tabela.rows[:3] for c in r.cells])
         if "Histórico Escolar – Ensino Médio" in texto_cabecalho or "Componente Curricular" in texto_cabecalho:
-            preencher_tabela_notas(tabela, df_em, ["1", "2", "3"], df_res_em, tamanho_fonte=9.0, bnc_lista=DISCIPLINAS_EM_BNC, div_lista=DISCIPLINAS_EM_DIV)
+            preencher_tabela_notas(tabela, df_em, ["1", "2", "3"], df_res_em, tamanho_fonte=8.5, bnc_lista=DISCIPLINAS_EM_BNC, div_lista=DISCIPLINAS_EM_DIV)
         elif "Histórico Escolar – Ensino Fundamental" in texto_cabecalho and "1ª Série" in texto_cabecalho:
-            preencher_tabela_notas(tabela, df_ef14, ["1", "2", "3", "4"], df_res_ef.iloc[:4], tamanho_fonte=8.0)
+            preencher_tabela_notas(tabela, df_ef14, ["1", "2", "3", "4"], df_res_ef.iloc[:4], tamanho_fonte=7.5)
         elif "Histórico Escolar – Ensino Fundamental" in texto_cabecalho and "5ª Série" in texto_cabecalho:
-            preencher_tabela_notas(tabela, df_ef58, ["5", "6", "7", "8"], df_res_ef.iloc[4:8], tamanho_fonte=8.0)
+            preencher_tabela_notas(tabela, df_ef58, ["5", "6", "7", "8"], df_res_ef.iloc[4:8], tamanho_fonte=7.5)
         elif "Estabelecimento" in texto_cabecalho and len(tabela.rows) <= 5:
-            preencher_tabela_estudos(tabela, df_est_em, tamanho_fonte=8.5)
+            preencher_tabela_estudos(tabela, df_est_em, tamanho_fonte=8.0)
         elif "Estabelecimento" in texto_cabecalho and len(tabela.rows) >= 8:
-            preencher_tabela_estudos(tabela, df_est_ef, tamanho_fonte=8.0)
+            preencher_tabela_estudos(tabela, df_est_ef, tamanho_fonte=7.5)
 
     buffer = io.BytesIO()
     doc.save(buffer)
