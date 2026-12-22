@@ -96,6 +96,17 @@ def extrair_dados_gemini(file_bytes, mime_type, key):
         )
     )
     return json.loads(response.text)
+def escrever_celula_preservando_fonte(cell, texto):
+    texto = str(texto).strip()
+    if not texto or texto in ["None", "nan"]:
+        return
+    if cell.paragraphs and cell.paragraphs[0].runs:
+        cell.paragraphs[0].runs[0].text = texto
+        for r in cell.paragraphs[0].runs[1:]:
+            r.text = ""
+    else:
+        cell.text = texto
+
 def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef):
     doc = Document("modelo.docx")
     
@@ -124,47 +135,57 @@ def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef):
 
     def preencher_tabela_notas(tabela, df, series_cols):
         mapa_df = {str(row["disciplina"]).strip().lower(): row for _, row in df.iterrows()}
+        
+        col_inicio = 2
+        for r_idx in range(min(4, len(tabela.rows))):
+            for c_idx, cell in enumerate(tabela.rows[r_idx].cells):
+                if cell.text.strip().lower() == "nota":
+                    col_inicio = c_idx
+                    break
+            else:
+                continue
+            break
+
         for row in tabela.rows:
             nome_celula = ""
-            for idx in range(2):
-                if idx < len(row.cells):
-                    txt = row.cells[idx].text.strip()
-                    if txt and txt not in ["Base Nacional Comum", "Parte Diversificada", "Componente Curricular", "Conteúdos Específicos"]:
-                        nome_celula = txt
-                        break
+            for idx in range(col_inicio):
+                txt = row.cells[idx].text.strip()
+                if txt and txt not in ["Base Nacional Comum", "Parte Diversificada", "Componente Curricular", "Conteúdos Específicos"]:
+                    nome_celula = txt
+                    break
             
             chave = nome_celula.lower()
             if chave in mapa_df:
                 dados_linha = mapa_df[chave]
-                col_idx = 2
+                col_idx = col_inicio
                 for s in series_cols:
                     for campo in [f"nota_{s}", f"ch_{s}", f"faltas_{s}"]:
                         if col_idx < len(row.cells):
-                            val = str(dados_linha.get(campo, "")).strip()
-                            if val and val not in ["None", "nan"]:
-                                row.cells[col_idx].text = val
+                            escrever_celula_preservando_fonte(row.cells[col_idx], dados_linha.get(campo, ""))
                         col_idx += 1
 
-    if len(doc.tables) >= 5:
-        preencher_tabela_notas(doc.tables[0], df_em, ["1", "2", "3"])
-        preencher_tabela_notas(doc.tables[2], df_ef14, ["1", "2", "3", "4"])
-        preencher_tabela_notas(doc.tables[3], df_ef58, ["5", "6", "7", "8"])
+    def preencher_tabela_estudos(tabela, df_est):
+        for i, (_, r) in enumerate(df_est.iterrows()):
+            if i + 1 < len(tabela.rows):
+                row_cells = tabela.rows[i + 1].cells
+                escrever_celula_preservando_fonte(row_cells[1], r.get("ano", ""))
+                escrever_celula_preservando_fonte(row_cells[2], r.get("escola", ""))
+                escrever_celula_preservando_fonte(row_cells[3], r.get("municipio", ""))
+                escrever_celula_preservando_fonte(row_cells[4], r.get("uf", ""))
 
-        for i, (_, r) in enumerate(df_est_em.iterrows()):
-            if i + 1 < len(doc.tables[1].rows):
-                row_cells = doc.tables[1].rows[i + 1].cells
-                row_cells[1].text = str(r.get("ano", ""))
-                row_cells[2].text = str(r.get("escola", ""))
-                row_cells[3].text = str(r.get("municipio", ""))
-                row_cells[4].text = str(r.get("uf", ""))
-
-        for i, (_, r) in enumerate(df_est_ef.iterrows()):
-            if i + 1 < len(doc.tables[4].rows):
-                row_cells = doc.tables[4].rows[i + 1].cells
-                row_cells[1].text = str(r.get("ano", ""))
-                row_cells[2].text = str(r.get("escola", ""))
-                row_cells[3].text = str(r.get("municipio", ""))
-                row_cells[4].text = str(r.get("uf", ""))
+    for tabela in doc.tables:
+        texto_cabecalho = " ".join([c.text.strip() for r in tabela.rows[:3] for c in r.cells])
+        
+        if "Histórico Escolar – Ensino Médio" in texto_cabecalho or "Componente Curricular" in texto_cabecalho:
+            preencher_tabela_notas(tabela, df_em, ["1", "2", "3"])
+        elif "Histórico Escolar – Ensino Fundamental" in texto_cabecalho and "1ª Série" in texto_cabecalho:
+            preencher_tabela_notas(tabela, df_ef14, ["1", "2", "3", "4"])
+        elif "Histórico Escolar – Ensino Fundamental" in texto_cabecalho and "5ª Série" in texto_cabecalho:
+            preencher_tabela_notas(tabela, df_ef58, ["5", "6", "7", "8"])
+        elif "Estabelecimento" in texto_cabecalho and len(tabela.rows) <= 5:
+            preencher_tabela_estudos(tabela, df_est_em)
+        elif "Estabelecimento" in texto_cabecalho and len(tabela.rows) >= 8:
+            preencher_tabela_estudos(tabela, df_est_ef)
 
     buffer = io.BytesIO()
     doc.save(buffer)
