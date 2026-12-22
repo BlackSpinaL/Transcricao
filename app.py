@@ -2,6 +2,7 @@ import streamlit as st
 import pandas as pd
 import json
 import io
+import re
 from google import genai
 from google.genai import types
 from docx import Document
@@ -19,14 +20,17 @@ with st.sidebar:
     api_key = st.secrets.get("GEMINI_API_KEY", "")
     if not api_key:
         api_key = st.text_input("Cole sua Chave de API do Gemini:", type="password")
-    st.info("Dica: Você pode selecionar várias fotos (frente e verso) de uma só vez.")
+    st.info("Dica: Os subtotais e totais de carga horária são calculados automaticamente ao gerar o Word.")
 
-DISCIPLINAS_EM = [
+DISCIPLINAS_EM_BNC = [
     "Língua Portuguesa", "Arte", "Literatura (ênfase brasileira)", "L.E.M. Inglês",
     "História", "Geografia", "Matemática", "Física", "Química", "Biologia",
     "Biologia e Programas de Saúde", "Programas de Saúde", "Educação Artística",
-    "Ensino Religioso", "Educação Física", "L.E.M. Inglês (Div)", "Literatura",
-    "Redação e Expressão", "Filosofia", "Sociologia"
+    "Ensino Religioso", "Educação Física"
+]
+
+DISCIPLINAS_EM_DIV = [
+    "L.E.M. Inglês", "Literatura", "Redação e Expressão", "Filosofia", "Sociologia"
 ]
 
 DISCIPLINAS_EF_1_4 = [
@@ -35,12 +39,45 @@ DISCIPLINAS_EF_1_4 = [
     "Educação Física", "Redação e Expressão"
 ]
 
-DISCIPLINAS_EF_5_8 = [
+DISCIPLINAS_EF_5_8_BNC = [
     "Português", "Matemática", "Geografia", "História",
     "Ciências Físicas e Biol", "Programas de Saúde", "Ciênc. Fís. Biol. e PS",
-    "Educação Artística", "Ensino Religioso", "Educação Física",
+    "Educação Artística", "Ensino Religioso", "Educação Física"
+]
+
+DISCIPLINAS_EF_5_8_DIV = [
     "Redação", "L.E.M. Inglês", "Ed. Soc. e Desenvolv.", "Desenho"
 ]
+def somar_cargas_horarias(lista_valores):
+    total_minutos = 0
+    tem_formato_hora = False
+    for val in lista_valores:
+        s = str(val).strip()
+        if not s or s in ["-", "--", "None", "nan"]:
+            continue
+        if ":" in s:
+            tem_formato_hora = True
+            partes = s.split(":")
+            try:
+                h = int(re.sub(r"\D", "", partes[0]) or 0)
+                m = int(re.sub(r"\D", "", partes[1]) or 0)
+                total_minutos += h * 60 + m
+            except ValueError:
+                pass
+        else:
+            try:
+                num = float(s.replace(",", "."))
+                total_minutos += int(round(num * 60))
+            except ValueError:
+                pass
+    if total_minutos == 0:
+        return ""
+    horas = total_minutos // 60
+    minutos = total_minutos % 60
+    if tem_formato_hora or minutos > 0:
+        return f"{horas}:{minutos:02d}"
+    return str(horas)
+
 def escrever_celula_compacta(cell, texto, tamanho_fonte=8.5):
     texto = str(texto).strip()
     if not texto or texto in ["None", "nan"]:
@@ -80,14 +117,14 @@ def ajustar_largura_total(tabela):
     tblW.set(qn('w:w'), '5000')
     tblW.set(qn('w:type'), 'pct')
     tblPr.append(tblW)
-
-def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef):
+def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef, df_res_em, df_res_ef, obs_em, obs_ef):
     doc = Document("modelo.docx")
     
     for section in doc.sections:
         section.top_margin = Cm(0.8)
         section.bottom_margin = Cm(0.8)
 
+    obs_preenchidas = 0
     for p in doc.paragraphs:
         p.paragraph_format.space_before = Pt(1)
         p.paragraph_format.space_after = Pt(1)
@@ -112,11 +149,16 @@ def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef):
                 if valor:
                     texto = texto.replace(alvo, str(valor), 1)
             p.text = texto
+        elif p.text.strip().startswith("Observações:"):
+            if obs_preenchidas == 0 and obs_em:
+                p.text = f"Observações: {obs_em}"
+            elif obs_preenchidas == 1 and obs_ef:
+                p.text = f"Observações: {obs_ef}"
+            obs_preenchidas += 1
 
-    def preencher_tabela_notas(tabela, df, series_cols, tamanho_fonte=8.5):
+    def preencher_tabela_notas(tabela, df, series_cols, df_resumo, tamanho_fonte=8.5, bnc_lista=None, div_lista=None):
         ajustar_largura_total(tabela)
         compactar_tabela(tabela, tamanho_fonte)
-        mapa_df = {str(row["disciplina"]).strip().lower(): row for _, row in df.iterrows()}
         
         col_inicio = 2
         for r_idx in range(min(4, len(tabela.rows))):
@@ -128,7 +170,31 @@ def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef):
                 continue
             break
 
+        colunas_faltas_mescladas = set()
+        for idx_s in range(len(series_cols)):
+            c_falta = col_inicio + idx_s * 3 + 2
+            if len(tabela.rows) > 6 and c_falta < len(tabela.rows[4].cells) and c_falta < len(tabela.rows[5].cells):
+                if tabela.rows[4].cells[c_falta]._tc is tabela.rows[5].cells[c_falta]._tc:
+                    colunas_faltas_mescladas.add(c_falta)
+
+        mapa_bnc = {}
+        mapa_div = {}
+        for _, row in df.iterrows():
+            disc = str(row.get("disciplina", "")).strip().lower()
+            bloco = str(row.get("bloco", "")).strip().lower()
+            if "div" in bloco:
+                mapa_div[disc] = row
+            else:
+                mapa_bnc[disc] = row
+
+        bloco_atual = "bnc"
+        subtotal_count = 0
+
         for row in tabela.rows:
+            texto_linha = " ".join([c.text.strip() for c in row.cells[:col_inicio]]).lower()
+            if "parte diversificada" in texto_linha:
+                bloco_atual = "div"
+
             nome_celula = ""
             for idx in range(col_inicio):
                 txt = row.cells[idx].text.strip()
@@ -137,13 +203,64 @@ def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef):
                     break
             
             chave = nome_celula.lower()
-            if chave in mapa_df:
-                dados_linha = mapa_df[chave]
+
+            if "subtotal em horas" in chave:
+                subtotal_count += 1
+                for idx_s, s in enumerate(series_cols):
+                    c_ch = col_inicio + idx_s * 3 + 1
+                    if subtotal_count == 1 and bnc_lista:
+                        vals = [r.get(f"ch_{s}", "") for _, r in df.iterrows() if str(r.get("disciplina", "")).strip() in bnc_lista and "div" not in str(r.get("bloco", "")).lower()]
+                        escrever_celula_compacta(row.cells[c_ch], somar_cargas_horarias(vals), tamanho_fonte)
+                    elif subtotal_count == 2 and div_lista:
+                        vals = [r.get(f"ch_{s}", "") for _, r in df.iterrows() if str(r.get("disciplina", "")).strip() in div_lista or "div" in str(r.get("bloco", "")).lower()]
+                        escrever_celula_compacta(row.cells[c_ch], somar_cargas_horarias(vals), tamanho_fonte)
+                continue
+
+            if "total da carga horária" in chave or "total carga horária" in chave:
+                for idx_s, s in enumerate(series_cols):
+                    c_nota = col_inicio + idx_s * 3
+                    vals = [r.get(f"ch_{s}", "") for _, r in df.iterrows()]
+                    total_str = somar_cargas_horarias(vals)
+                    if not total_str and idx_s < len(df_resumo):
+                        total_str = str(df_resumo.iloc[idx_s].get("carga_horaria_total", ""))
+                    escrever_celula_compacta(row.cells[c_nota], total_str, tamanho_fonte)
+                continue
+
+            if "dias letivos" in chave:
+                for idx_s in range(min(len(series_cols), len(df_resumo))):
+                    c_nota = col_inicio + idx_s * 3
+                    escrever_celula_compacta(row.cells[c_nota], df_resumo.iloc[idx_s].get("dias_letivos", ""), tamanho_fonte)
+                continue
+
+            if "mínimo para promoção" in chave:
+                for idx_s in range(min(len(series_cols), len(df_resumo))):
+                    c_nota = col_inicio + idx_s * 3
+                    escrever_celula_compacta(row.cells[c_nota], df_resumo.iloc[idx_s].get("minimo_promocao", ""), tamanho_fonte)
+                continue
+
+            if "resultado final" in chave:
+                for idx_s in range(min(len(series_cols), len(df_resumo))):
+                    c_nota = col_inicio + idx_s * 3
+                    escrever_celula_compacta(row.cells[c_nota], df_resumo.iloc[idx_s].get("resultado_final", ""), tamanho_fonte)
+                continue
+
+            mapa_alvo = mapa_div if bloco_atual == "div" else mapa_bnc
+            if chave not in mapa_alvo and bloco_atual == "div" and chave in mapa_bnc and chave != "l.e.m. inglês":
+                mapa_alvo = mapa_bnc
+
+            if chave in mapa_alvo:
+                dados_linha = mapa_alvo[chave]
                 col_idx = col_inicio
-                for s in series_cols:
-                    for campo in [f"nota_{s}", f"ch_{s}", f"faltas_{s}"]:
+                for idx_s, s in enumerate(series_cols):
+                    for offset, campo in enumerate([f"nota_{s}", f"ch_{s}", f"faltas_{s}"]):
                         if col_idx < len(row.cells):
-                            escrever_celula_compacta(row.cells[col_idx], dados_linha.get(campo, ""), tamanho_fonte)
+                            if offset == 2 and col_idx in colunas_faltas_mescladas:
+                                if idx_s < len(df_resumo):
+                                    freq = str(df_resumo.iloc[idx_s].get("frequencia", "")).strip()
+                                    if freq:
+                                        escrever_celula_compacta(row.cells[col_idx], f"Freqüência: {freq}", tamanho_fonte)
+                            else:
+                                escrever_celula_compacta(row.cells[col_idx], dados_linha.get(campo, ""), tamanho_fonte)
                         col_idx += 1
 
     def preencher_tabela_estudos(tabela, df_est, tamanho_fonte=8.0):
@@ -159,13 +276,12 @@ def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef):
 
     for tabela in doc.tables:
         texto_cabecalho = " ".join([c.text.strip() for r in tabela.rows[:3] for c in r.cells])
-        
         if "Histórico Escolar – Ensino Médio" in texto_cabecalho or "Componente Curricular" in texto_cabecalho:
-            preencher_tabela_notas(tabela, df_em, ["1", "2", "3"], tamanho_fonte=9.0)
+            preencher_tabela_notas(tabela, df_em, ["1", "2", "3"], df_res_em, tamanho_fonte=9.0, bnc_lista=DISCIPLINAS_EM_BNC, div_lista=DISCIPLINAS_EM_DIV)
         elif "Histórico Escolar – Ensino Fundamental" in texto_cabecalho and "1ª Série" in texto_cabecalho:
-            preencher_tabela_notas(tabela, df_ef14, ["1", "2", "3", "4"], tamanho_fonte=8.0)
+            preencher_tabela_notas(tabela, df_ef14, ["1", "2", "3", "4"], df_res_ef.iloc[:4], tamanho_fonte=8.0)
         elif "Histórico Escolar – Ensino Fundamental" in texto_cabecalho and "5ª Série" in texto_cabecalho:
-            preencher_tabela_notas(tabela, df_ef58, ["5", "6", "7", "8"], tamanho_fonte=8.0)
+            preencher_tabela_notas(tabela, df_ef58, ["5", "6", "7", "8"], df_res_ef.iloc[4:8], tamanho_fonte=8.0)
         elif "Estabelecimento" in texto_cabecalho and len(tabela.rows) <= 5:
             preencher_tabela_estudos(tabela, df_est_em, tamanho_fonte=8.5)
         elif "Estabelecimento" in texto_cabecalho and len(tabela.rows) >= 8:
@@ -186,7 +302,7 @@ if arquivos:
         st.warning("⚠️ Por favor, insira sua Chave de API do Gemini na barra lateral esquerda para iniciar a leitura.")
     else:
         if st.button("🔍 Ler e Extrair Dados do Histórico", type="primary"):
-            with st.spinner("A IA está analisando as imagens/documentos e organizando as disciplinas..."):
+            with st.spinner("A IA está analisando as imagens/documentos e organizando todas as notas e totais..."):
                 try:
                     client = genai.Client(api_key=api_key)
                     conteudos = []
@@ -208,24 +324,23 @@ if arquivos:
                             conteudos.append(texto_docx)
 
                     prompt_instrucao = f"""
-                    Você é um especialista em paleografia e registros escolares antigos de Minas Gerais (Colégio Tiradentes da PMMG - Lavras/MG).
+                    Você é um especialista em registros escolares de Minas Gerais (Colégio Tiradentes da PMMG - Lavras/MG).
                     Analise todas as páginas/imagens enviadas deste histórico escolar e consolide os dados em um único JSON estrito.
 
-                    ATENÇÃO À GEOMETRIA DO FORMULÁRIO ANTIGO:
-                    1. Frente: 1ª, 2ª e 3ª Séries do Ensino Médio. Verso: 1ª a 8ª Séries do Ensino Fundamental.
-                    2. Dentro de cada bloco de série, as disciplinas ficam nas COLUNAS (escritas na vertical) e os valores descem em 3 LINHAS:
-                       - Linha 1: Nota / Aproveitamento (cuidado: não confunda o '7' cortado com '1').
-                       - Linha 2: C.H. Curricular.
-                       - Linha 3: Faltas / Horas.
-                    3. Na Parte Diversificada, leia os nomes escritos à mão na vertical para associar cada coluna à matéria certa.
-                    4. Não duplique L.E.M. Inglês na Base Nacional Comum e na Parte Diversificada.
+                    REGRAS DE LEITURA:
+                    1. Extraia TODAS as notas, cargas horárias (C.H.) e faltas de cada disciplina por série.
+                    2. Separe corretamente o campo "bloco": use "BNC" para Base Nacional Comum e "DIV" para Parte Diversificada.
+                       - No Ensino Médio, a Parte Diversificada inclui: {DISCIPLINAS_EM_DIV} (se Inglês estiver na Parte Diversificada, marque bloco="DIV" e NÃO repita em BNC).
+                       - No Ensino Fundamental (5ª a 8ª), a Parte Diversificada inclui: {DISCIPLINAS_EF_5_8_DIV}.
+                    3. Extraia também, para cada série, os dados de fechamento: dias_letivos (ex: 200, 180), minimo_promocao (ex: 60, 50), resultado_final (ex: APROVADO), frequencia (ex: 94,3%) e carga_horaria_total (caso a série não tenha notas detalhadas, como 1ª a 4ª série).
+                    4. Padronize os nomes das disciplinas para baterem EXATAMENTE com:
+                       - EM BNC: {DISCIPLINAS_EM_BNC}
+                       - EM DIV: {DISCIPLINAS_EM_DIV}
+                       - EF 1-4: {DISCIPLINAS_EF_1_4}
+                       - EF 5-8 BNC: {DISCIPLINAS_EF_5_8_BNC}
+                       - EF 5-8 DIV: {DISCIPLINAS_EF_5_8_DIV}
 
-                    Padronize os nomes das disciplinas para baterem EXATAMENTE com estas listas:
-                    - Ensino Médio: {DISCIPLINAS_EM}
-                    - Fundamental 1ª a 4ª série: {DISCIPLINAS_EF_1_4}
-                    - Fundamental 5ª a 8ª série: {DISCIPLINAS_EF_5_8}
-
-                    Retorne APENAS um JSON válido com esta estrutura exata (use "" para campos vazios):
+                    Retorne APENAS um JSON válido com esta estrutura exata:
                     {{
                       "aluno": {{
                         "nome": "", "naturalidade": "", "estado_nat": "", "sexo": "",
@@ -233,13 +348,28 @@ if arquivos:
                         "rg": "", "orgao_exp": "", "uf_rg": "", "ano_conclusao": ""
                       }},
                       "ensino_medio": [
-                        {{"disciplina": "Língua Portuguesa", "nota_1": "", "ch_1": "", "faltas_1": "", "nota_2": "", "ch_2": "", "faltas_2": "", "nota_3": "", "ch_3": "", "faltas_3": ""}}
+                        {{"bloco": "BNC", "disciplina": "Língua Portuguesa", "nota_1": "", "ch_1": "", "faltas_1": "", "nota_2": "", "ch_2": "", "faltas_2": "", "nota_3": "", "ch_3": "", "faltas_3": ""}}
                       ],
                       "fundamental_1_4": [
-                        {{"disciplina": "Português", "nota_1": "", "ch_1": "", "faltas_1": "", "nota_2": "", "ch_2": "", "faltas_2": "", "nota_3": "", "ch_3": "", "faltas_3": "", "nota_4": "", "ch_4": "", "faltas_4": ""}}
+                        {{"bloco": "BNC", "disciplina": "Português", "nota_1": "", "ch_1": "", "faltas_1": "", "nota_2": "", "ch_2": "", "faltas_2": "", "nota_3": "", "ch_3": "", "faltas_3": "", "nota_4": "", "ch_4": "", "faltas_4": ""}}
                       ],
                       "fundamental_5_8": [
-                        {{"disciplina": "Português", "nota_5": "", "ch_5": "", "faltas_5": "", "nota_6": "", "ch_6": "", "faltas_6": "", "nota_7": "", "ch_7": "", "faltas_7": "", "nota_8": "", "ch_8": "", "faltas_8": ""}}
+                        {{"bloco": "BNC", "disciplina": "Português", "nota_5": "", "ch_5": "", "faltas_5": "", "nota_6": "", "ch_6": "", "faltas_6": "", "nota_7": "", "ch_7": "", "faltas_7": "", "nota_8": "", "ch_8": "", "faltas_8": ""}}
+                      ],
+                      "resumo_em": [
+                        {{"serie": "1ª", "dias_letivos": "200", "minimo_promocao": "60", "resultado_final": "APROVADO", "frequencia": "", "carga_horaria_total": ""}},
+                        {{"serie": "2ª", "dias_letivos": "200", "minimo_promocao": "60", "resultado_final": "APROVADO", "frequencia": "", "carga_horaria_total": ""}},
+                        {{"serie": "3ª", "dias_letivos": "200", "minimo_promocao": "60", "resultado_final": "APROVADO", "frequencia": "", "carga_horaria_total": ""}}
+                      ],
+                      "resumo_ef": [
+                        {{"serie": "1ª", "dias_letivos": "", "minimo_promocao": "", "resultado_final": "", "frequencia": "", "carga_horaria_total": ""}},
+                        {{"serie": "2ª", "dias_letivos": "", "minimo_promocao": "", "resultado_final": "", "frequencia": "", "carga_horaria_total": ""}},
+                        {{"serie": "3ª", "dias_letivos": "", "minimo_promocao": "", "resultado_final": "", "frequencia": "", "carga_horaria_total": ""}},
+                        {{"serie": "4ª", "dias_letivos": "", "minimo_promocao": "", "resultado_final": "", "frequencia": "", "carga_horaria_total": ""}},
+                        {{"serie": "5ª", "dias_letivos": "", "minimo_promocao": "", "resultado_final": "", "frequencia": "", "carga_horaria_total": ""}},
+                        {{"serie": "6ª", "dias_letivos": "", "minimo_promocao": "", "resultado_final": "", "frequencia": "", "carga_horaria_total": ""}},
+                        {{"serie": "7ª", "dias_letivos": "", "minimo_promocao": "", "resultado_final": "", "frequencia": "", "carga_horaria_total": ""}},
+                        {{"serie": "8ª", "dias_letivos": "", "minimo_promocao": "", "resultado_final": "", "frequencia": "", "carga_horaria_total": ""}}
                       ],
                       "estudos_em": [
                         {{"serie": "1ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
@@ -255,7 +385,9 @@ if arquivos:
                         {{"serie": "6ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
                         {{"serie": "7ª", "ano": "", "escola": "", "municipio": "", "uf": ""}},
                         {{"serie": "8ª", "ano": "", "escola": "", "municipio": "", "uf": ""}}
-                      ]
+                      ],
+                      "obs_em": "",
+                      "obs_ef": ""
                     }}
                     """
                     conteudos.append(prompt_instrucao)
@@ -309,12 +441,13 @@ if "dados_extraidos" in st.session_state:
         aluno["orgao_exp"] = st.text_input("Órgão Expedidor", aluno.get("orgao_exp", ""))
         aluno["ano_conclusao"] = st.text_input("Ano de Conclusão", aluno.get("ano_conclusao", ""))
 
-    st.subheader("3️⃣ Conferência e Edição das Notas (Clique nas células para editar)")
-    aba1, aba2, aba3, aba4 = st.tabs([
+    st.subheader("3️⃣ Conferência e Edição das Notas e Fechamentos")
+    aba1, aba2, aba3, aba4, aba5 = st.tabs([
         "📘 Ensino Médio (1ª a 3ª)",
         "📗 Fundamental (1ª a 4ª)",
         "📙 Fundamental (5ª a 8ª)",
-        "🏫 Escolas Anteriores"
+        "📊 Totais, Dias Letivos e Resultado",
+        "🏫 Escolas Anteriores e Obs."
     ])
 
     with aba1:
@@ -330,16 +463,27 @@ if "dados_extraidos" in st.session_state:
         df_ef58_editado = st.data_editor(df_ef58, num_rows="dynamic", use_container_width=True)
 
     with aba4:
-        st.markdown("**Ensino Médio**")
+        st.info("Os subtotais e totais das disciplinas preenchidas são somados automaticamente. Preencha 'carga_horaria_total' apenas nas séries sem notas detalhadas (ex: 2ª a 4ª série).")
+        st.markdown("**Fechamento - Ensino Médio**")
+        df_res_em_editado = st.data_editor(pd.DataFrame(dados.get("resumo_em", [])), use_container_width=True)
+        st.markdown("**Fechamento - Ensino Fundamental**")
+        df_res_ef_editado = st.data_editor(pd.DataFrame(dados.get("resumo_ef", [])), use_container_width=True)
+
+    with aba5:
+        st.markdown("**Escolas Anteriores - Ensino Médio**")
         df_est_em_editado = st.data_editor(pd.DataFrame(dados.get("estudos_em", [])), use_container_width=True)
-        st.markdown("**Ensino Fundamental**")
+        obs_em_editada = st.text_area("Observações (Ensino Médio)", dados.get("obs_em", ""))
+        st.markdown("**Escolas Anteriores - Ensino Fundamental**")
         df_est_ef_editado = st.data_editor(pd.DataFrame(dados.get("estudos_ef", [])), use_container_width=True)
+        obs_ef_editada = st.text_area("Observações (Ensino Fundamental)", dados.get("obs_ef", ""))
 
     st.divider()
     if st.button("📥 Gerar Histórico no Modelo Padrão (.docx)", type="primary"):
         try:
             arquivo_final = preencher_docx(
-                aluno, df_em_editado, df_ef14_editado, df_ef58_editado, df_est_em_editado, df_est_ef_editado
+                aluno, df_em_editado, df_ef14_editado, df_ef58_editado,
+                df_est_em_editado, df_est_ef_editado, df_res_em_editado, df_res_ef_editado,
+                obs_em_editada, obs_ef_editada
             )
             nome_saida = f"Historico_{aluno.get('nome', 'Aluno').replace(' ', '_')}.docx"
             st.download_button(
