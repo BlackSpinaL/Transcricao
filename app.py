@@ -5,6 +5,7 @@ import io
 from google import genai
 from google.genai import types
 from docx import Document
+from docx.shared import Pt, Cm
 
 st.set_page_config(page_title="Transcritor de Históricos - CTPM", layout="wide")
 
@@ -96,21 +97,48 @@ def extrair_dados_gemini(file_bytes, mime_type, key):
         )
     )
     return json.loads(response.text)
-def escrever_celula_preservando_fonte(cell, texto):
+def escrever_celula_compacta(cell, texto, tamanho_fonte=8.5):
     texto = str(texto).strip()
     if not texto or texto in ["None", "nan"]:
         return
-    if cell.paragraphs and cell.paragraphs[0].runs:
-        cell.paragraphs[0].runs[0].text = texto
-        for r in cell.paragraphs[0].runs[1:]:
-            r.text = ""
+    if cell.paragraphs:
+        p = cell.paragraphs[0]
+        p.paragraph_format.space_before = Pt(0)
+        p.paragraph_format.space_after = Pt(0)
+        p.paragraph_format.line_spacing = 0.95
+        if p.runs:
+            p.runs[0].text = texto
+            p.runs[0].font.size = Pt(tamanho_fonte)
+            for r in p.runs[1:]:
+                r.text = ""
+        else:
+            run = p.add_run(texto)
+            run.font.size = Pt(tamanho_fonte)
     else:
         cell.text = texto
+
+def compactar_tabela(tabela, tamanho_fonte=8.0):
+    for row in tabela.rows:
+        for cell in row.cells:
+            for p in cell.paragraphs:
+                p.paragraph_format.space_before = Pt(0)
+                p.paragraph_format.space_after = Pt(0)
+                p.paragraph_format.line_spacing = 0.95
+                for r in p.runs:
+                    r.font.size = Pt(tamanho_fonte)
 
 def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef):
     doc = Document("modelo.docx")
     
+    for section in doc.sections:
+        section.top_margin = Cm(0.8)
+        section.bottom_margin = Cm(0.8)
+        section.left_margin = Cm(1.0)
+        section.right_margin = Cm(1.0)
+
     for p in doc.paragraphs:
+        p.paragraph_format.space_before = Pt(1)
+        p.paragraph_format.space_after = Pt(1)
         if "Certificamos que" in p.text:
             texto = p.text
             substituicoes = [
@@ -133,7 +161,8 @@ def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef):
                     texto = texto.replace(alvo, str(valor), 1)
             p.text = texto
 
-    def preencher_tabela_notas(tabela, df, series_cols):
+    def preencher_tabela_notas(tabela, df, series_cols, tamanho_fonte=8.5):
+        compactar_tabela(tabela, tamanho_fonte)
         mapa_df = {str(row["disciplina"]).strip().lower(): row for _, row in df.iterrows()}
         
         col_inicio = 2
@@ -161,31 +190,32 @@ def preencher_docx(dados_aluno, df_em, df_ef14, df_ef58, df_est_em, df_est_ef):
                 for s in series_cols:
                     for campo in [f"nota_{s}", f"ch_{s}", f"faltas_{s}"]:
                         if col_idx < len(row.cells):
-                            escrever_celula_preservando_fonte(row.cells[col_idx], dados_linha.get(campo, ""))
+                            escrever_celula_compacta(row.cells[col_idx], dados_linha.get(campo, ""), tamanho_fonte)
                         col_idx += 1
 
-    def preencher_tabela_estudos(tabela, df_est):
+    def preencher_tabela_estudos(tabela, df_est, tamanho_fonte=8.0):
+        compactar_tabela(tabela, tamanho_fonte)
         for i, (_, r) in enumerate(df_est.iterrows()):
             if i + 1 < len(tabela.rows):
                 row_cells = tabela.rows[i + 1].cells
-                escrever_celula_preservando_fonte(row_cells[1], r.get("ano", ""))
-                escrever_celula_preservando_fonte(row_cells[2], r.get("escola", ""))
-                escrever_celula_preservando_fonte(row_cells[3], r.get("municipio", ""))
-                escrever_celula_preservando_fonte(row_cells[4], r.get("uf", ""))
+                escrever_celula_compacta(row_cells[1], r.get("ano", ""), tamanho_fonte)
+                escrever_celula_compacta(row_cells[2], r.get("escola", ""), tamanho_fonte)
+                escrever_celula_compacta(row_cells[3], r.get("municipio", ""), tamanho_fonte)
+                escrever_celula_compacta(row_cells[4], r.get("uf", ""), tamanho_fonte)
 
     for tabela in doc.tables:
         texto_cabecalho = " ".join([c.text.strip() for r in tabela.rows[:3] for c in r.cells])
         
         if "Histórico Escolar – Ensino Médio" in texto_cabecalho or "Componente Curricular" in texto_cabecalho:
-            preencher_tabela_notas(tabela, df_em, ["1", "2", "3"])
+            preencher_tabela_notas(tabela, df_em, ["1", "2", "3"], tamanho_fonte=9.0)
         elif "Histórico Escolar – Ensino Fundamental" in texto_cabecalho and "1ª Série" in texto_cabecalho:
-            preencher_tabela_notas(tabela, df_ef14, ["1", "2", "3", "4"])
+            preencher_tabela_notas(tabela, df_ef14, ["1", "2", "3", "4"], tamanho_fonte=8.0)
         elif "Histórico Escolar – Ensino Fundamental" in texto_cabecalho and "5ª Série" in texto_cabecalho:
-            preencher_tabela_notas(tabela, df_ef58, ["5", "6", "7", "8"])
+            preencher_tabela_notas(tabela, df_ef58, ["5", "6", "7", "8"], tamanho_fonte=8.0)
         elif "Estabelecimento" in texto_cabecalho and len(tabela.rows) <= 5:
-            preencher_tabela_estudos(tabela, df_est_em)
+            preencher_tabela_estudos(tabela, df_est_em, tamanho_fonte=8.5)
         elif "Estabelecimento" in texto_cabecalho and len(tabela.rows) >= 8:
-            preencher_tabela_estudos(tabela, df_est_ef)
+            preencher_tabela_estudos(tabela, df_est_ef, tamanho_fonte=8.0)
 
     buffer = io.BytesIO()
     doc.save(buffer)
