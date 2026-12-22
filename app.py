@@ -3,6 +3,7 @@ import pandas as pd
 import json
 import io
 import re
+import time
 from google import genai
 from google.genai import types
 from docx import Document
@@ -393,27 +394,29 @@ if arquivos:
                     conteudos.append(prompt_instrucao)
 
                     modelos_para_tentar = [
+                        "gemini-3.8-flash",
                         "gemini-3.5-flash-lite",
-                        "gemini-2.5-flash",
-                        "gemini-2.5-pro",
-                        "gemini-2.0-flash"
+                        "gemini-2.5-flash"
                     ]
                     response = None
                     ultimo_erro = None
                     for nome_modelo in modelos_para_tentar:
-                        try:
-                            response = client.models.generate_content(
-                                model=nome_modelo,
-                                contents=conteudos,
-                                config=types.GenerateContentConfig(
-                                    response_mime_type="application/json",
-                                    temperature=0.0
+                        for tentativa in range(2):
+                            try:
+                                response = client.models.generate_content(
+                                    model=nome_modelo,
+                                    contents=conteudos,
+                                    config=types.GenerateContentConfig(
+                                        response_mime_type="application/json",
+                                        temperature=0.0
+                                    )
                                 )
-                            )
+                                break
+                            except Exception as err:
+                                ultimo_erro = err
+                                time.sleep(3)
+                        if response is not None:
                             break
-                        except Exception as err:
-                            ultimo_erro = err
-                            continue
                     
                     if response is None:
                         raise ultimo_erro
