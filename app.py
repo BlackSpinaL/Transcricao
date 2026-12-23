@@ -39,12 +39,18 @@ MIME_POR_EXTENSAO = {
     ".png": "image/png",
 }
 
-# Modelos do Gemini em ordem de preferência (fallback em caso de indisponibilidade).
+# Modelos do Gemini em ordem de preferência.
+# `gemini-flash-latest` é um alias que sempre aponta para a versão mais recente
+# da família Flash — ideal como primeira opção.
+# Os demais são fallbacks caso o alias esteja indisponível na sua conta.
 MODELOS_GEMINI: tuple[str, ...] = (
+    "gemini-flash-latest",
     "gemini-2.5-flash",
     "gemini-2.0-flash",
-    "gemini-1.5-flash",
 )
+
+# Versão da API usada pelo SDK. "v1" é a estável e recomendada.
+API_VERSION = "v1"
 
 DISCIPLINAS_EM_BNC: tuple[str, ...] = (
     "Língua Portuguesa",
@@ -317,7 +323,6 @@ def _substituir_texto_paragrafo(paragrafo, substituicoes: Sequence[tuple[str, st
                 break
 
         if not substituido:
-            # Fallback: placeholder quebrado entre runs.
             paragrafo.text = paragrafo.text.replace(alvo, str(valor), 1)
 
 
@@ -798,9 +803,18 @@ Retorne APENAS um JSON válido com esta estrutura exata:
 
 
 def chamar_gemini(api_key: str, conteudos: list[Any]) -> dict[str, Any]:
-    """Chama o Gemini com retry e retorna o JSON decodificado."""
-    client = genai.Client(api_key=api_key)
-    ultimo_erro: Exception | None = None
+    """Chama o Gemini com retry e retorna o JSON decodificado.
+
+    - Usa a API v1 (estável) para evitar incompatibilidades entre v1 e v1beta.
+    - Percorre MODELOS_GEMINI em ordem, tentando até 2 vezes cada um.
+    - Em caso de falha, registra qual modelo falhou para facilitar o diagnóstico.
+    """
+    client = genai.Client(
+        api_key=api_key,
+        http_options={"api_version": API_VERSION},
+    )
+
+    erros_por_modelo: list[str] = []
 
     for modelo in MODELOS_GEMINI:
         for tentativa in range(2):
@@ -815,10 +829,14 @@ def chamar_gemini(api_key: str, conteudos: list[Any]) -> dict[str, Any]:
                 )
                 return json.loads(response.text)
             except Exception as erro:  # noqa: BLE001 — retry de API
-                ultimo_erro = erro
+                erros_por_modelo.append(f"[{modelo} tentativa {tentativa + 1}] {erro}")
                 time.sleep(min(2**tentativa, 8))
 
-    raise RuntimeError(f"Falha ao consultar o Gemini: {ultimo_erro}") from ultimo_erro
+    resumo = "; ".join(erros_por_modelo)
+    raise RuntimeError(
+        "Falha ao consultar o Gemini em todos os modelos disponíveis. "
+        f"Detalhes: {resumo}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -874,7 +892,6 @@ def main() -> None:
                         extensao = Path(nome).suffix
 
                         if extensao == ".pdf":
-                            # from_bytes aceita keyword-only args.
                             conteudos.append(
                                 types.Part.from_bytes(
                                     data=arq.getvalue(),
@@ -896,10 +913,8 @@ def main() -> None:
                                     texto_docx += "\n" + " | ".join(
                                         c.text.strip() for c in r.cells
                                     )
-                            # FIX: Part.from_text exige keyword-only (text=...).
                             conteudos.append(types.Part.from_text(text=texto_docx))
 
-                    # FIX: Part.from_text exige keyword-only (text=...).
                     conteudos.append(types.Part.from_text(text=construir_prompt()))
                     dados = chamar_gemini(api_key, conteudos)
                     st.session_state["dados_extraidos"] = dados
