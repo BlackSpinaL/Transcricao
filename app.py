@@ -40,17 +40,21 @@ MIME_POR_EXTENSAO = {
 }
 
 # Modelos do Gemini em ordem de preferência.
-# `gemini-flash-latest` é um alias que sempre aponta para a versão mais recente
-# da família Flash — ideal como primeira opção.
-# Os demais são fallbacks caso o alias esteja indisponível na sua conta.
+# - gemini-3.5-flash-lite: modelo GA recomendado pelo Google como substituto
+#   do 2.5-flash, ideal para extração de JSON.
+# - gemini-3.8-flash: modelo GA mais recente da família Flash.
+# - gemini-flash-latest: alias que aponta para o Flash mais recente
+#   (funciona apenas em v1beta).
 MODELOS_GEMINI: tuple[str, ...] = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
     "gemini-flash-latest",
-    "gemini-2.5-flash",
-    "gemini-2.0-flash",
 )
 
-# Versão da API usada pelo SDK. "v1" é a estável e recomendada.
-API_VERSION = "v1"
+# A API "v1beta" é a que serve aliases e modelos preview.
+# O SDK google-genai 3.x mudou o padrão para "v1", causando 404 em
+# modelos que só existem em v1beta.
+API_VERSION = "v1beta"
 
 DISCIPLINAS_EM_BNC: tuple[str, ...] = (
     "Língua Portuguesa",
@@ -805,7 +809,7 @@ Retorne APENAS um JSON válido com esta estrutura exata:
 def chamar_gemini(api_key: str, conteudos: list[Any]) -> dict[str, Any]:
     """Chama o Gemini com retry e retorna o JSON decodificado.
 
-    - Usa a API v1 (estável) para evitar incompatibilidades entre v1 e v1beta.
+    - Usa a API v1beta (compatível com aliases e modelos GA atuais).
     - Percorre MODELOS_GEMINI em ordem, tentando até 2 vezes cada um.
     - Em caso de falha, registra qual modelo falhou para facilitar o diagnóstico.
     """
