@@ -39,6 +39,13 @@ MIME_POR_EXTENSAO = {
     ".png": "image/png",
 }
 
+# Modelos do Gemini em ordem de preferência (fallback em caso de indisponibilidade).
+MODELOS_GEMINI: tuple[str, ...] = (
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-1.5-flash",
+)
+
 DISCIPLINAS_EM_BNC: tuple[str, ...] = (
     "Língua Portuguesa",
     "Arte",
@@ -343,7 +350,6 @@ def preencher_tabela_notas(
             continue
         break
     else:
-        # Cabeçalho não reconhecido: mantém 2, mas isso pode desalinhar.
         col_inicio = 2
 
     # Identifica colunas de faltas verticalmente mescladas.
@@ -512,10 +518,10 @@ def preencher_tabela_notas(
                 else:
                     valor = dados_linha.get(campo, "") if hasattr(dados_linha, "get") else ""
 
-                    # >>> REQUISITOS DE CONVERSÃO <<<
-                    if offset == 1:      # C.H. individual
+                    # Conversões solicitadas:
+                    if offset == 1:      # C.H. individual -> "90:00"
                         valor = formatar_carga_horaria(valor)
-                    elif offset == 2:    # Faltas
+                    elif offset == 2:    # Faltas -> "00:45", "01:30", etc.
                         valor = formatar_faltas(valor)
 
                     escrever_celula_compacta(
@@ -794,10 +800,9 @@ Retorne APENAS um JSON válido com esta estrutura exata:
 def chamar_gemini(api_key: str, conteudos: list[Any]) -> dict[str, Any]:
     """Chama o Gemini com retry e retorna o JSON decodificado."""
     client = genai.Client(api_key=api_key)
-    modelos = ("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash")
     ultimo_erro: Exception | None = None
 
-    for modelo in modelos:
+    for modelo in MODELOS_GEMINI:
         for tentativa in range(2):
             try:
                 response = client.models.generate_content(
@@ -869,9 +874,11 @@ def main() -> None:
                         extensao = Path(nome).suffix
 
                         if extensao == ".pdf":
+                            # from_bytes aceita keyword-only args.
                             conteudos.append(
                                 types.Part.from_bytes(
-                                    data=arq.getvalue(), mime_type="application/pdf"
+                                    data=arq.getvalue(),
+                                    mime_type="application/pdf",
                                 )
                             )
                         elif extensao in {".jpg", ".jpeg", ".png"}:
@@ -889,9 +896,11 @@ def main() -> None:
                                     texto_docx += "\n" + " | ".join(
                                         c.text.strip() for c in r.cells
                                     )
-                            conteudos.append(types.Part.from_text(texto_docx))
+                            # FIX: Part.from_text exige keyword-only (text=...).
+                            conteudos.append(types.Part.from_text(text=texto_docx))
 
-                    conteudos.append(types.Part.from_text(construir_prompt()))
+                    # FIX: Part.from_text exige keyword-only (text=...).
+                    conteudos.append(types.Part.from_text(text=construir_prompt()))
                     dados = chamar_gemini(api_key, conteudos)
                     st.session_state["dados_extraidos"] = dados
                     st.success(
